@@ -15,9 +15,31 @@
       font-family: system-ui, -apple-system, sans-serif;
       color: #fff;
     }
-    #player {
+    #player-wrap {
       width: 100vw;
       height: 100vh;
+      position: relative;
+      overflow: hidden;
+    }
+    #player {
+      width: 100%;
+      height: 100%;
+    }
+    /* Hero-Modus: randlos füllen (cover), YouTube-Ränder/Titel leicht wegzoomen, keine Klicks abfangen */
+    body.hero-mode #player-wrap {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+    body.hero-mode #player {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 100vw;
+      height: 56.25vw;
+      min-height: 100vh;
+      min-width: 177.78vh;
+      transform: translate(-50%, -50%) scale(1.18);
     }
     #fallback {
       display: none;
@@ -42,7 +64,9 @@
   </style>
 </head>
 <body>
-  <div id="player"></div>
+  <div id="player-wrap">
+    <div id="player"></div>
+  </div>
   <div id="fallback">
     <p id="error-msg">Einbetten für diesen Trailer wurde vom Rechteinhaber deaktiviert.</p>
     <a id="yt-link" href="#" target="_blank" rel="noopener">Direkt auf YouTube ansehen</a>
@@ -52,9 +76,50 @@
     const params = new URLSearchParams(window.location.search);
     const rawId = params.get("v") || "";
     const videoId = /^[a-zA-Z0-9_-]{11}$/.test(rawId) ? rawId : "";
+    const isHero = params.get("hero") === "1";
+    const startMuted = isHero || params.get("mute") === "1";
 
-    function showFallback(message) {
-      document.getElementById("player").style.display = "none";
+    if (isHero) {
+      document.body.classList.add("hero-mode");
+    }
+
+    let ytPlayer = null;
+    let playingNotified = false;
+
+    function notifyHost(event, detail) {
+      const payload = JSON.stringify({ event: event, detail: detail !== undefined ? String(detail) : "" });
+      try { if (window.HeroBridge && window.HeroBridge.onEvent) window.HeroBridge.onEvent(payload); } catch (_) {}
+      try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.heroBridge) window.webkit.messageHandlers.heroBridge.postMessage(payload); } catch (_) {}
+      try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(payload); } catch (_) {}
+      try { window.parent.postMessage(payload, "*"); } catch (_) {}
+    }
+
+    window.heroSetMuted = function (muted) {
+      if (!ytPlayer) return;
+      try {
+        if (muted) ytPlayer.mute();
+        else ytPlayer.unMute();
+      } catch (_) {}
+    };
+
+    window.heroPause = function () {
+      if (!ytPlayer) return;
+      try { ytPlayer.pauseVideo(); } catch (_) {}
+    };
+
+    window.heroPlay = function () {
+      if (!ytPlayer) return;
+      try { ytPlayer.playVideo(); } catch (_) {}
+    };
+
+    function showFallback(message, code) {
+      notifyHost("error", code || message);
+      if (isHero) {
+        // Im Hero niemals eine rote Fehlerseite anzeigen – die App blendet einfach das Backdrop-Bild ein.
+        document.getElementById("player-wrap").style.display = "none";
+        return;
+      }
+      document.getElementById("player-wrap").style.display = "none";
       const fb = document.getElementById("fallback");
       document.getElementById("error-msg").textContent = message;
       document.getElementById("yt-link").href = "https://www.youtube.com/watch?v=" + videoId;
@@ -62,29 +127,56 @@
     }
 
     if (!videoId) {
-      showFallback("Ungültige oder fehlende YouTube-ID.");
+      showFallback("Ungültige oder fehlende YouTube-ID.", "invalid_id");
     } else {
       const tag = document.createElement("script");
       tag.src = "https://www.youtube.com/iframe_api";
       document.head.appendChild(tag);
 
       window.onYouTubeIframeAPIReady = function () {
-        new YT.Player("player", {
+        const playerVars = {
+          autoplay: 1,
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+          origin: window.location.origin
+        };
+
+        if (isHero) {
+          playerVars.mute = 1;
+          playerVars.controls = 0;
+          playerVars.disablekb = 1;
+          playerVars.fs = 0;
+          playerVars.iv_load_policy = 3;
+          playerVars.loop = 1;
+          playerVars.playlist = videoId;
+        } else if (startMuted) {
+          playerVars.mute = 1;
+        }
+
+        ytPlayer = new YT.Player("player", {
           host: "https://www.youtube-nocookie.com",
           videoId: videoId,
-          playerVars: {
-            autoplay: 1,
-            playsinline: 1,
-            rel: 0,
-            modestbranding: 1,
-            origin: window.location.origin
-          },
+          playerVars: playerVars,
           events: {
+            onReady: function (e) {
+              if (startMuted) e.target.mute();
+              e.target.playVideo();
+            },
+            onStateChange: function (e) {
+              if (e.data === YT.PlayerState.PLAYING && !playingNotified) {
+                playingNotified = true;
+                setTimeout(function () { notifyHost("playing"); }, 350);
+              } else if (e.data === YT.PlayerState.ENDED && isHero) {
+                e.target.seekTo(0);
+                e.target.playVideo();
+              }
+            },
             onError: function (e) {
               if (e.data === 101 || e.data === 150) {
-                showFallback("Der Anbieter erlaubt für diesen Trailer nur die Wiedergabe direkt auf YouTube.");
+                showFallback("Der Anbieter erlaubt für diesen Trailer nur die Wiedergabe direkt auf YouTube.", e.data);
               } else {
-                showFallback("Trailer konnte nicht geladen werden (Fehler " + e.data + ").");
+                showFallback("Trailer konnte nicht geladen werden (Fehler " + e.data + ").", e.data);
               }
             }
           }
