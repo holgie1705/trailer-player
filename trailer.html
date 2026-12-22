@@ -155,18 +155,24 @@
         }
 
         ytPlayer = new YT.Player("player", {
-          host: "https://www.youtube-nocookie.com",
           videoId: videoId,
           playerVars: playerVars,
           events: {
             onReady: function (e) {
+              notifyHost("ready", videoId);
               if (startMuted) e.target.mute();
               e.target.playVideo();
             },
             onStateChange: function (e) {
-              if (e.data === YT.PlayerState.PLAYING && !playingNotified) {
-                playingNotified = true;
-                setTimeout(function () { notifyHost("playing"); }, 350);
+              notifyHost("state", e.data);
+              if (e.data === YT.PlayerState.PLAYING) {
+                // Erstes Bild: kurz warten, bis es wirklich gezeichnet ist; danach jedes Mal sofort melden
+                if (!playingNotified) {
+                  playingNotified = true;
+                  setTimeout(function () { notifyHost("playing"); }, 350);
+                } else {
+                  notifyHost("playing");
+                }
               } else if (e.data === YT.PlayerState.ENDED && isHero) {
                 e.target.seekTo(0);
                 e.target.playVideo();
