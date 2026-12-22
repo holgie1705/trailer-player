@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>Trailer</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #fff;
+    }
+    #player {
+      width: 100vw;
+      height: 100vh;
+    }
+    #fallback {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: #0d0d0d;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      text-align: center;
+      padding: 24px;
+    }
+    #fallback a {
+      background: #e50914;
+      color: #fff;
+      text-decoration: none;
+      padding: 12px 24px;
+      border-radius: 8px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div id="player"></div>
+  <div id="fallback">
+    <p id="error-msg">Einbetten für diesen Trailer wurde vom Rechteinhaber deaktiviert.</p>
+    <a id="yt-link" href="#" target="_blank" rel="noopener">Direkt auf YouTube ansehen</a>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const rawId = params.get("v") || "";
+    const videoId = /^[a-zA-Z0-9_-]{11}$/.test(rawId) ? rawId : "";
+
+    function showFallback(message) {
+      document.getElementById("player").style.display = "none";
+      const fb = document.getElementById("fallback");
+      document.getElementById("error-msg").textContent = message;
+      document.getElementById("yt-link").href = "https://www.youtube.com/watch?v=" + videoId;
+      fb.style.display = "flex";
+    }
+
+    if (!videoId) {
+      showFallback("Ungültige oder fehlende YouTube-ID.");
+    } else {
+      const tag = document.createElement("script");
+      tag.src = "https://www.youtube.com/iframe_api";
+      document.head.appendChild(tag);
+
+      window.onYouTubeIframeAPIReady = function () {
+        new YT.Player("player", {
+          host: "https://www.youtube-nocookie.com",
+          videoId: videoId,
+          playerVars: {
+            autoplay: 1,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            origin: window.location.origin
+          },
+          events: {
+            onError: function (e) {
+              if (e.data === 101 || e.data === 150) {
+                showFallback("Der Anbieter erlaubt für diesen Trailer nur die Wiedergabe direkt auf YouTube.");
+              } else {
+                showFallback("Trailer konnte nicht geladen werden (Fehler " + e.data + ").");
+              }
+            }
+          }
+        });
+      };
+    }
+  </script>
+</body>
+</html>
