@@ -74,10 +74,16 @@
 
   <script>
     const params = new URLSearchParams(window.location.search);
-    const rawId = params.get("v") || "";
-    const videoId = /^[a-zA-Z0-9_-]{11}$/.test(rawId) ? rawId : "";
+    // v = eine ID oder eine kommagetrennte Liste (ID1,ID2,ID3) – gültig, ohne Doppelte, höchstens 5
+    const videoIds = [];
+    (params.get("v") || "").split(",").forEach(function (raw) {
+      const id = raw.trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(id) && videoIds.indexOf(id) < 0 && videoIds.length < 5) videoIds.push(id);
+    });
+    const videoId = videoIds.length ? videoIds[0] : "";
     const isHero = params.get("hero") === "1";
     const startMuted = isHero || params.get("mute") === "1";
+    const SKIP_AFTER_MS = 7000;
 
     if (isHero) {
       document.body.classList.add("hero-mode");
@@ -85,6 +91,10 @@
 
     let ytPlayer = null;
     let playingNotified = false;
+    let current = 0;          // Index der gerade versuchten ID
+    let currentPlayed = false; // lief die aktuelle ID schon?
+    let userTouched = false;   // Detailansicht: Nutzer hat selbst angehalten/gesucht
+    let watchdog = null;
 
     function notifyHost(event, detail) {
       const payload = JSON.stringify({ event: event, detail: detail !== undefined ? String(detail) : "" });
@@ -122,8 +132,48 @@
       document.getElementById("player-wrap").style.display = "none";
       const fb = document.getElementById("fallback");
       document.getElementById("error-msg").textContent = message;
+      // Immer die erste gültige ID verlinken
       document.getElementById("yt-link").href = "https://www.youtube.com/watch?v=" + videoId;
       fb.style.display = "flex";
+    }
+
+    function armWatchdog() {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(function () {
+        if (currentPlayed || userTouched) return;
+        tryNext("timeout");
+      }, SKIP_AFTER_MS);
+    }
+
+    // Aktuelle ID ist gescheitert (Fehlercode oder kein Bild nach 7 s): nächste ID der Liste laden
+    function tryNext(reason) {
+      clearTimeout(watchdog);
+      const failed = videoIds[current];
+      if (current + 1 < videoIds.length) {
+        current++;
+        currentPlayed = false;
+        notifyHost("skip", failed + ":" + reason + " -> " + videoIds[current]);
+        try {
+          ytPlayer.loadVideoById(videoIds[current]);
+          if (startMuted) ytPlayer.mute();
+        } catch (_) {}
+        armWatchdog();
+        return;
+      }
+      // Alle IDs gescheitert
+      if (reason === "timeout" && !isHero) {
+        // Detailansicht: keine Fehlerseite nur wegen Wartezeit – erste ID bereitlegen, Nutzer kann selbst starten
+        notifyHost("error", "timeout");
+        try { current = 0; ytPlayer.cueVideoById(videoIds[0]); } catch (_) {}
+        return;
+      }
+      if (reason === "101" || reason === "150") {
+        showFallback("Der Anbieter erlaubt für diesen Trailer nur die Wiedergabe direkt auf YouTube.", reason);
+      } else if (reason === "timeout") {
+        showFallback("Trailer startet nicht.", "timeout");
+      } else {
+        showFallback("Trailer konnte nicht geladen werden (Fehler " + reason + ").", reason);
+      }
     }
 
     if (!videoId) {
@@ -148,8 +198,7 @@
           playerVars.disablekb = 1;
           playerVars.fs = 0;
           playerVars.iv_load_policy = 3;
-          playerVars.loop = 1;
-          playerVars.playlist = videoId;
+          // Schleife übernimmt onStateChange (ENDED -> von vorn) – klappt auch nach einem ID-Wechsel
         } else if (startMuted) {
           playerVars.mute = 1;
         }
@@ -159,31 +208,33 @@
           playerVars: playerVars,
           events: {
             onReady: function (e) {
-              notifyHost("ready", videoId);
+              notifyHost("ready", videoIds.join(","));
               if (startMuted) e.target.mute();
               e.target.playVideo();
+              armWatchdog();
             },
             onStateChange: function (e) {
               notifyHost("state", e.data);
               if (e.data === YT.PlayerState.PLAYING) {
+                currentPlayed = true;
+                clearTimeout(watchdog);
                 // Erstes Bild: kurz warten, bis es wirklich gezeichnet ist; danach jedes Mal sofort melden
                 if (!playingNotified) {
                   playingNotified = true;
-                  setTimeout(function () { notifyHost("playing"); }, 350);
+                  setTimeout(function () { notifyHost("playing", videoIds[current]); }, 350);
                 } else {
-                  notifyHost("playing");
+                  notifyHost("playing", videoIds[current]);
                 }
+              } else if (e.data === YT.PlayerState.PAUSED && currentPlayed && !isHero) {
+                userTouched = true;
               } else if (e.data === YT.PlayerState.ENDED && isHero) {
                 e.target.seekTo(0);
                 e.target.playVideo();
               }
             },
             onError: function (e) {
-              if (e.data === 101 || e.data === 150) {
-                showFallback("Der Anbieter erlaubt für diesen Trailer nur die Wiedergabe direkt auf YouTube.", e.data);
-              } else {
-                showFallback("Trailer konnte nicht geladen werden (Fehler " + e.data + ").", e.data);
-              }
+              // 2 / 5 / 100 / 101 / 150 / 152 …: nächste ID versuchen, Fehler erst melden, wenn alle durch sind
+              tryNext(String(e.data));
             }
           }
         });
